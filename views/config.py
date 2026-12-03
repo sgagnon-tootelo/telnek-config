@@ -119,6 +119,7 @@ def _save_client_config(
     timezone_selected: str,
     company_name: str,
     company_address: str,
+    delivery_radius_km: float | None,
     company_hours: str,
     opening_hour: int,
     closing_hour: int,
@@ -196,6 +197,8 @@ def _save_client_config(
         "confirmation_required": confirmation_required,
         "hangup_message_flag": hangup_message_flag,
     }
+    if ctx.selected_client_id in {"pizza", "pizzasalvatore"}:
+        updated_data["delivery_radius_km"] = delivery_radius_km or None
     if ctx.is_admin:
         updated_data["telnek_demo_enabled"] = telnek_demo_enabled
     ctx.update_client(ctx.selected_client_id, updated_data)
@@ -244,6 +247,16 @@ def render_config_page(ctx: AppContext) -> None:
         company_address = st.text_input(
             t("company_address"), value=client.get("company_address", "")
         )
+        delivery_radius_km = client.get("delivery_radius_km")
+        if client_id in {"pizza", "pizzasalvatore"}:
+            delivery_radius_km = st.number_input(
+                t("delivery_radius_km"),
+                min_value=0.0,
+                max_value=200.0,
+                value=float(delivery_radius_km) if delivery_radius_km else 0.0,
+                step=1.0,
+                help=t("delivery_radius_km_help"),
+            )
         original_hours = client.get("company_hours") or ""
         company_hours = st.text_input(t("company_hours"), value=original_hours)
         original_week = week_from_client(
@@ -524,6 +537,7 @@ def render_config_page(ctx: AppContext) -> None:
             timezone_selected=timezone_selected,
             company_name=company_name,
             company_address=company_address,
+            delivery_radius_km=delivery_radius_km or None,
             company_hours=company_hours,
             opening_hour=opening_hour,
             closing_hour=closing_hour,
