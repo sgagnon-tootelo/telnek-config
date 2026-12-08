@@ -58,7 +58,7 @@ def test_checked_rows_are_removed_before_save() -> None:
 def test_contacts_editor_shows_a_delete_column_before_save() -> None:
     source = Path("views/contacts_editor.py").read_text(encoding="utf-8")
     assert "contacts_col_delete" in source
-    assert 'column_order=["delete", *visible_columns]' in source
+    assert 'column_order=[*visible_columns, "delete"]' in source
     save_call = source.index("save_client_contacts(")
     assert source.rindex("without_deleted_contacts(") < save_call
 

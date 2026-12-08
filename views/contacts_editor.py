@@ -174,7 +174,7 @@ def render_contacts_editor(ctx: AppContext, *, transfer_mode: str) -> None:
     contacts = fetch_client_contacts(ctx.supabase, client_id)
     rows = contacts_to_editor_rows(contacts)
     df = pd.DataFrame(rows, columns=EDITOR_COLUMNS) if rows else pd.DataFrame(columns=EDITOR_COLUMNS)
-    df.insert(0, "delete", False)
+    df["delete"] = False
     if notification_mode and not df.empty:
         df = df.copy()
         df["can_transfer"] = False
@@ -203,7 +203,7 @@ def render_contacts_editor(ctx: AppContext, *, transfer_mode: str) -> None:
         num_rows="dynamic",
         use_container_width=True,
         hide_index=True,
-        column_order=["delete", *visible_columns],
+        column_order=[*visible_columns, "delete"],
         column_config=column_config,
         key=f"contacts_editor_{client_id}_{transfer_mode}",
     )
