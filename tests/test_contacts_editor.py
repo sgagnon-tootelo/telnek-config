@@ -5,6 +5,7 @@ from pathlib import Path
 from views.contacts_editor import (
     count_notification_contacts,
     editor_columns_for_mode,
+    without_deleted_contacts,
 )
 
 
@@ -40,6 +41,26 @@ def test_contacts_editor_allows_client_editing() -> None:
     assert "st.data_editor" in source
     assert "contacts_readonly_hint" not in source
     assert "if not ctx.is_admin" not in source
+
+
+def test_checked_rows_are_removed_before_save() -> None:
+    kept = without_deleted_contacts(
+        [
+            {"id": "avocat", "display_name": "avocat", "delete": False},
+            {"id": "bouchard", "display_name": "maître Bouchard", "delete": True},
+            {"id": "tremblay", "display_name": "maître Tremblay", "delete": "oui"},
+        ]
+    )
+    assert [row["id"] for row in kept] == ["avocat"]
+    assert "delete" not in kept[0]
+
+
+def test_contacts_editor_shows_a_delete_column_before_save() -> None:
+    source = Path("views/contacts_editor.py").read_text(encoding="utf-8")
+    assert "contacts_col_delete" in source
+    assert 'column_order=["delete", *visible_columns]' in source
+    save_call = source.index("save_client_contacts(")
+    assert source.rindex("without_deleted_contacts(") < save_call
 
 
 def test_count_notification_contacts() -> None:

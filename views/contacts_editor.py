@@ -52,6 +52,22 @@ def editor_columns_for_mode(transfer_mode: str) -> list[str]:
     return list(EDITOR_COLUMNS)
 
 
+def _marked_for_deletion(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().casefold() in {"true", "1", "yes", "oui", "on"}
+    return value is True or value == 1
+
+
+def without_deleted_contacts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop rows checked for removal, and never persist the checkbox itself."""
+    kept: list[dict[str, Any]] = []
+    for row in rows:
+        if _marked_for_deletion(row.get("delete")):
+            continue
+        kept.append({key: item for key, item in row.items() if key != "delete"})
+    return kept
+
+
 def count_notification_contacts(rows: list[dict[str, Any]]) -> int:
     return sum(
         1
@@ -69,6 +85,12 @@ def _editor_column_config(t, *, transfer_mode: str) -> dict[str, Any]:
         else t("contacts_col_slug_help_none")
     )
     return {
+        "delete": st.column_config.CheckboxColumn(
+            t("contacts_col_delete"),
+            default=False,
+            help=t("contacts_col_delete_help"),
+            width="small",
+        ),
         "id": st.column_config.TextColumn(t("contacts_col_id"), disabled=True, width="small"),
         "display_name": st.column_config.TextColumn(
             t("contacts_col_name"), required=True, width="medium"
@@ -152,6 +174,7 @@ def render_contacts_editor(ctx: AppContext, *, transfer_mode: str) -> None:
     contacts = fetch_client_contacts(ctx.supabase, client_id)
     rows = contacts_to_editor_rows(contacts)
     df = pd.DataFrame(rows, columns=EDITOR_COLUMNS) if rows else pd.DataFrame(columns=EDITOR_COLUMNS)
+    df.insert(0, "delete", False)
     if notification_mode and not df.empty:
         df = df.copy()
         df["can_transfer"] = False
@@ -169,6 +192,7 @@ def render_contacts_editor(ctx: AppContext, *, transfer_mode: str) -> None:
 
     st.markdown(f"**{section_title}**")
     st.caption(section_caption)
+    st.caption(t("contacts_delete_hint"))
 
     if df.empty:
         st.info(t("contacts_empty_editable"))
@@ -179,7 +203,7 @@ def render_contacts_editor(ctx: AppContext, *, transfer_mode: str) -> None:
         num_rows="dynamic",
         use_container_width=True,
         hide_index=True,
-        column_order=visible_columns,
+        column_order=["delete", *visible_columns],
         column_config=column_config,
         key=f"contacts_editor_{client_id}_{transfer_mode}",
     )
@@ -187,7 +211,9 @@ def render_contacts_editor(ctx: AppContext, *, transfer_mode: str) -> None:
     if st.button(t("contacts_save"), type="secondary", key=f"save_contacts_{client_id}"):
         try:
             existing_ids = {str(c.get("id")) for c in contacts if c.get("id")}
-            editor_rows = edited_df.fillna("").to_dict(orient="records")
+            editor_rows = without_deleted_contacts(
+                edited_df.fillna("").to_dict(orient="records")
+            )
             if notification_mode:
                 for row in editor_rows:
                     row["can_transfer"] = False
