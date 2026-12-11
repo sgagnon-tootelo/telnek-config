@@ -19,6 +19,7 @@ from i18n import (
 from app_context import AppContext
 from client_contacts_store import build_transfer_numbers, fetch_client_contacts
 from views.contacts_editor import render_contacts_editor
+from views.outbound_section import render_outbound_section
 from weekly_hours import (
     DayHours,
     format_company_hours,
@@ -462,6 +463,9 @@ def render_config_page(ctx: AppContext) -> None:
                 transfer_numbers_edited = _safe_json_dumps(build_transfer_numbers(contacts))
         else:
             transfer_numbers_edited = _safe_json_dumps(client.get("transfer_numbers", {}))
+
+    with st.expander(t("config_section_outbound"), expanded=False):
+        render_outbound_section(ctx)
 
     with st.expander(t("config_section_options"), expanded=False):
         col1, col2 = st.columns(2)
