@@ -7,9 +7,11 @@ import plotly.express as px
 import streamlit as st
 
 from app_context import AppContext
+from call_direction_stats import DIRECTIONS, daily_counts_by_direction, split_direction_stats
 from call_metrics import aggregate_call_metrics
 from ui.calls_table import (
     build_calls_display_dataframe,
+    filter_calls_by_direction,
     filter_calls_dataframe,
     prepare_calls_table_dataframe,
     render_calls_dataframe,
@@ -24,6 +26,68 @@ from ui.metrics_display import (
     render_client_stats_kpis,
     strip_latency_cost_raw_columns,
 )
+
+
+def _render_direction_stats(ctx: AppContext, client_id: str) -> None:
+    """Bloc « Entrants / Sortants / Total » (vue vw_stats_appels_direction)."""
+    t = ctx.t_fn
+    try:
+        resp = (
+            ctx.supabase.table("vw_stats_appels_direction")
+            .select("*")
+            .eq("client_id", client_id)
+            .execute()
+        )
+        hist = (
+            ctx.supabase.table("vw_appels_historique")
+            .select("call_date, direction")
+            .eq("client_id", client_id)
+            .execute()
+        )
+    except Exception:
+        return  # migration pas encore appliquee : statistiques actuelles inchangees
+
+    st.divider()
+    st.subheader(t("stats_by_direction"))
+    stats = split_direction_stats(resp.data or [])
+    rows = []
+    for key, label in (
+        ("total", "stats_metric_calls"),
+        ("completed", "stats_metric_completed"),
+        ("voicemail", "stats_metric_voicemail"),
+        ("no_answer", "stats_metric_no_answer"),
+    ):
+        rows.append(
+            {t("stats_metric"): t(label), **{t(f"direction_{d}"): int(stats[d][key]) for d in DIRECTIONS}}
+        )
+    rows.append(
+        {
+            t("stats_metric"): t("stats_metric_avg_duration"),
+            **{t(f"direction_{d}"): stats[d]["avg_duration"] for d in DIRECTIONS},
+        }
+    )
+    col_table, col_chart = st.columns([1, 1])
+    with col_table:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+    with col_chart:
+        daily = daily_counts_by_direction(pd.DataFrame(hist.data or []))
+        if not daily.empty:
+            daily["direction"] = daily["direction"].map(lambda d: t(f"direction_{d}"))
+            fig = px.bar(
+                daily,
+                x="call_date",
+                y="count",
+                color="direction",
+                barmode="stack",
+                labels={
+                    "call_date": t("col_date"),
+                    "count": t("stats_metric_calls"),
+                    "direction": t("col_direction"),
+                },
+                title=t("chart_daily_by_direction"),
+                color_discrete_sequence=pie_chart_colors(2),
+            )
+            render_branded_plotly_chart(fig)
 
 
 def render_stats_page(ctx: AppContext) -> None:
@@ -201,11 +265,28 @@ def render_stats_page(ctx: AppContext) -> None:
             )
             render_branded_plotly_chart(fig_cost)
 
+    _render_direction_stats(ctx, client_id)
+
     st.divider()
     st.subheader(t("detail_table"))
 
+    # Tableau detaille : entrants + sortants si la vue Historique existe.
+    detail_source = df_detail
+    detail_has_direction = True
+    try:
+        hist_resp = (
+            ctx.supabase.table("vw_appels_historique")
+            .select("*")
+            .eq("client_id", client_id)
+            .execute()
+        )
+        if hist_resp.data:
+            detail_source = pd.DataFrame(hist_resp.data)
+    except Exception:
+        detail_has_direction = False
+
     df_detail_enriched = prepare_calls_table_dataframe(
-        df_detail.copy(),
+        detail_source.copy(),
         t_fn=t,
         client_tz=ctx.client_tz,
     )
@@ -219,6 +300,15 @@ def render_stats_page(ctx: AppContext) -> None:
         status_filter=status_filter,
         issue_filter=issue_filter,
     )
+    if detail_has_direction:
+        detail_direction = st.radio(
+            t("direction_filter"),
+            options=["all", "inbound", "outbound"],
+            format_func=lambda v: t(f"direction_filter_{v}"),
+            horizontal=True,
+            key=f"stats_direction_{client_id}",
+        )
+        df_detail_enriched = filter_calls_by_direction(df_detail_enriched, detail_direction)
 
     sort_col, _ = st.columns([1, 3])
     with sort_col:
@@ -238,6 +328,7 @@ def render_stats_page(ctx: AppContext) -> None:
         is_admin=ctx.is_admin,
         latency_column_keys=latency_cost_column_keys(t),
         include_transcript_preview=False,
+        include_direction=detail_has_direction,
     )
     render_calls_dataframe(
         df_display,

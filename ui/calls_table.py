@@ -65,6 +65,23 @@ def issue_badge_label(issue_type: IssueType, t_fn: TranslateFn) -> str:
     }.get(issue_type, t_fn("badge_done"))
 
 
+def direction_label(direction: Any, t_fn: TranslateFn) -> str:
+    """« Sortant » / « Entrant » (les anciennes lignes sans direction sont entrantes)."""
+    if isinstance(direction, str) and direction.strip().lower() == "outbound":
+        return t_fn("direction_outbound")
+    return t_fn("direction_inbound")
+
+
+def filter_calls_by_direction(df: pd.DataFrame, direction: str) -> pd.DataFrame:
+    """direction : all | inbound | outbound. Sans colonne direction, rien ne change."""
+    if df.empty or direction == "all" or "direction" not in df.columns:
+        return df
+    values = df["direction"].fillna("inbound").astype(str).str.lower()
+    if direction == "inbound":
+        return df[values != "outbound"].reset_index(drop=True)
+    return df[values == "outbound"].reset_index(drop=True)
+
+
 def status_badge_label(status: Any, t_fn: TranslateFn) -> str:
     mapping = {
         "in_progress": t_fn("status_badge_in_progress"),
@@ -139,6 +156,10 @@ def prepare_calls_table_dataframe(
         if client_tz is not None:
             enriched.loc[mask, col] = enriched.loc[mask, col].dt.tz_convert(client_tz)
 
+    if "direction" in enriched.columns:
+        enriched["_direction_label"] = enriched["direction"].map(
+            lambda value: direction_label(value, t_fn)
+        )
     enriched["_issue_type"] = enriched.apply(call_issue_type, axis=1)
     enriched["_issue_badge"] = enriched["_issue_type"].map(
         lambda value: issue_badge_label(value, t_fn)
@@ -225,6 +246,7 @@ def build_calls_display_dataframe(
     is_admin: bool,
     latency_column_keys: list[str],
     include_transcript_preview: bool = True,
+    include_direction: bool = False,
 ) -> pd.DataFrame:
     if df.empty:
         return pd.DataFrame()
@@ -248,6 +270,9 @@ def build_calls_display_dataframe(
                 columns.append((key, key))
     if include_transcript_preview and "_transcript_preview" in df.columns:
         columns.append(("_transcript_preview", t_fn("col_transcript_preview")))
+
+    if include_direction and "_direction_label" in df.columns:
+        columns.insert(2, ("_direction_label", t_fn("col_direction")))
 
     data: dict[str, Any] = {}
     for source, label in columns:

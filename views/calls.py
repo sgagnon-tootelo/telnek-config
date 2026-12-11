@@ -8,6 +8,7 @@ import streamlit as st
 from app_context import AppContext
 from ui.calls_table import (
     build_calls_display_dataframe,
+    filter_calls_by_direction,
     filter_calls_dataframe,
     prepare_calls_table_dataframe,
     render_call_detail_panel,
@@ -30,14 +31,28 @@ def render_calls_page(ctx: AppContext) -> None:
 
     st.subheader(t("calls_history", client_id=client_id))
 
-    appels_response = (
-        ctx.supabase.table("vw_appels_clients")
-        .select("*")
-        .eq("client_id", client_id)
-        .order("started_at", desc=True)
-        .limit(500)
-        .execute()
-    )
+    # vw_appels_historique = entrants + sortants (avec direction). Tant que la
+    # migration n'est pas appliquee, on garde la vue actuelle (entrants seulement).
+    has_direction = True
+    try:
+        appels_response = (
+            ctx.supabase.table("vw_appels_historique")
+            .select("*")
+            .eq("client_id", client_id)
+            .order("started_at", desc=True)
+            .limit(500)
+            .execute()
+        )
+    except Exception:
+        has_direction = False
+        appels_response = (
+            ctx.supabase.table("vw_appels_clients")
+            .select("*")
+            .eq("client_id", client_id)
+            .order("started_at", desc=True)
+            .limit(500)
+            .execute()
+        )
 
     if not appels_response.data:
         st.info(t("no_calls_yet"))
@@ -58,6 +73,16 @@ def render_calls_page(ctx: AppContext) -> None:
         status_filter=status_filter,
         issue_filter=issue_filter,
     )
+    if has_direction:
+        direction_options = ["all", "inbound", "outbound"]
+        direction_filter = st.radio(
+            t("direction_filter"),
+            options=direction_options,
+            format_func=lambda v: t(f"direction_filter_{v}"),
+            horizontal=True,
+            key=f"calls_direction_{client_id}",
+        )
+        df = filter_calls_by_direction(df, direction_filter)
 
     st.caption(t("calls_click_hint"))
     df_display = build_calls_display_dataframe(
@@ -66,6 +91,7 @@ def render_calls_page(ctx: AppContext) -> None:
         is_admin=ctx.is_admin,
         latency_column_keys=latency_cost_column_keys(t),
         include_transcript_preview=True,
+        include_direction=has_direction,
     )
     event = render_calls_dataframe(
         df_display,
