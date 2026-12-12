@@ -169,3 +169,130 @@ def summarize_calls(df: pd.DataFrame, *, unknown_label: str = "Inconnu") -> dict
         "messages": int(work["_messages"].sum()),
         "clients": clients.reset_index(drop=True),
     }
+
+
+LIVE_OUTBOUND_STATUSES = ("dispatching", "dialing", "answered")
+LIVE_WINDOW = timedelta(minutes=90)
+_EPOCH = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def parse_timestamp(value) -> datetime | None:
+    """ISO string (or datetime) -> aware UTC datetime. None if missing or invalid."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        moment = value
+    else:
+        try:
+            moment = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
+def outbound_live_start(row: dict) -> datetime | None:
+    """Best start instant of an outbound call: started, answered, dispatched, created."""
+    for key in ("started_at", "answered_at", "dispatched_at", "created_at"):
+        moment = parse_timestamp(row.get(key))
+        if moment is not None:
+            return moment
+    return None
+
+
+def _phone_key(value) -> str:
+    digits = "".join(ch for ch in str(value or "") if ch.isdigit())
+    # North-American numbers: compare the last 10 digits (514 947-4976 == +15149474976).
+    return digits[-10:] if len(digits) >= 10 else digits
+
+
+def _local_date_time(moment: datetime) -> tuple[str, str]:
+    local = moment.astimezone(MONTREAL)
+    return local.strftime("%Y-%m-%d"), local.strftime("%H:%M")
+
+
+def merge_live_calls(
+    view_rows: list[dict] | None,
+    outbound_rows: list[dict] | None,
+    client_names: dict | None = None,
+    *,
+    now: datetime | None = None,
+    window: timedelta = LIVE_WINDOW,
+) -> list[dict]:
+    """Live calls for the dashboard: vw_appels_clients rows + active outbound_calls.
+
+    view_rows are the in_progress rows already filtered by the query; they
+    keep their own direction when present, otherwise inbound.
+    outbound_rows from public.outbound_calls are kept only when their
+    status is live (dispatching, dialing, answered) and their start is within
+    window. An outbound row is dropped when its appel_id already appears
+    in the view rows, or when the view already shows the same
+    (client_id, number). Result is sorted newest first by start timestamp.
+    """
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    cutoff = now - window
+    names = {str(k): v for k, v in (client_names or {}).items()}
+
+    merged: list[dict] = []
+    view_ids: set[str] = set()
+    view_numbers: set[tuple[str, str]] = set()
+    for row in view_rows or []:
+        item = dict(row)
+        direction = str(item.get("direction") or "inbound")
+        item["direction"] = direction if direction in ("inbound", "outbound") else "inbound"
+        item["_start"] = parse_timestamp(item.get("started_at"))
+        merged.append(item)
+        if item.get("id") is not None:
+            view_ids.add(str(item["id"]))
+        number = _phone_key(item.get("caller_number"))
+        if number:
+            view_numbers.add((str(item.get("client_id") or ""), number))
+
+    seen_outbound: set[str] = set()
+    for row in outbound_rows or []:
+        if not isinstance(row, dict):
+            continue
+        if row.get("status") not in LIVE_OUTBOUND_STATUSES:
+            continue
+        start = outbound_live_start(row)
+        if start is None or start < cutoff:
+            continue
+        appel_id = row.get("appel_id")
+        if appel_id is not None and str(appel_id) in view_ids:
+            continue
+        client_id = str(row.get("client_id") or "")
+        number = _phone_key(row.get("to_number"))
+        if number and (client_id, number) in view_numbers:
+            continue
+        key = str(row.get("id") or "") or f"{client_id}|{number}|{start.isoformat()}"
+        if key in seen_outbound:
+            continue
+        seen_outbound.add(key)
+        call_date, call_time = _local_date_time(start)
+        merged.append(
+            {
+                "id": appel_id or row.get("id"),
+                "client_id": row.get("client_id"),
+                "company_name": names.get(client_id) or client_id or None,
+                "call_date": call_date,
+                "call_time": call_time,
+                "caller_number": row.get("to_number"),
+                "started_at": start.isoformat(),
+                "direction": "outbound",
+                "_start": start,
+            }
+        )
+
+    merged.sort(key=lambda item: item.get("_start") or _EPOCH, reverse=True)
+    for item in merged:
+        item.pop("_start", None)
+    return merged
+
+
+def direction_label(direction, t_fn) -> str:
+    """Localized Entrant/Sortant (Inbound/Outbound) label."""
+    key = "direction_outbound" if direction == "outbound" else "direction_inbound"
+    return t_fn(key)

@@ -9,7 +9,15 @@ import streamlit as st
 
 from app_context import AppContext
 from call_metrics import aggregate_call_metrics
-from dashboard_data import format_call_moment, live_duration, period_start, summarize_calls
+from dashboard_data import (
+    LIVE_OUTBOUND_STATUSES,
+    direction_label,
+    format_call_moment,
+    live_duration,
+    merge_live_calls,
+    period_start,
+    summarize_calls,
+)
 from i18n import get_ui_lang
 from ui.metrics_display import render_client_stats_kpis
 
@@ -52,19 +60,66 @@ def _render_live_calls_auto(ctx: AppContext) -> None:
     _render_live_calls(ctx)
 
 
+def _fetch_live_outbound_calls(ctx: AppContext, since: datetime) -> list[dict]:
+    """Active outbound_calls (dispatching, dialing, answered) since since.
+
+    Never raises: if the table is missing or the query fails, returns [].
+    """
+    try:
+        response = (
+            ctx.supabase.table("outbound_calls")
+            .select(
+                "id, client_id, to_number, status, appel_id, "
+                "started_at, answered_at, dispatched_at, created_at"
+            )
+            .in_("status", list(LIVE_OUTBOUND_STATUSES))
+            .gte("updated_at", since.isoformat())
+            .execute()
+        )
+        return list(response.data or [])
+    except Exception:
+        return []
+
+
+def _fetch_client_names(ctx: AppContext, client_ids: set[str]) -> dict[str, str]:
+    """company_name by client id; empty dict on failure (fallback = client_id)."""
+    if not client_ids:
+        return {}
+    try:
+        response = (
+            ctx.supabase.table("clients")
+            .select("id, company_name")
+            .in_("id", sorted(client_ids))
+            .execute()
+        )
+        return {
+            str(row["id"]): row["company_name"]
+            for row in response.data or []
+            if row.get("id") is not None and row.get("company_name")
+        }
+    except Exception:
+        return {}
+
+
 def _render_live_calls(ctx: AppContext) -> None:
     t = ctx.t_fn
+    since = datetime.now(timezone.utc) - timedelta(minutes=90)
     response = (
         ctx.supabase.table("vw_appels_clients")
         .select(
-            "client_id, company_name, call_date, call_time, caller_number, started_at"
+            "id, client_id, company_name, call_date, call_time, caller_number, started_at"
         )
         .eq("status", "in_progress")
-        .gte("started_at", (datetime.now(timezone.utc) - timedelta(minutes=90)).isoformat())
+        .gte("started_at", since.isoformat())
         .order("started_at", desc=True)
         .execute()
     )
-    rows = response.data or []
+    view_rows = response.data or []
+    outbound_rows = _fetch_live_outbound_calls(ctx, since)
+    client_names = _fetch_client_names(
+        ctx, {str(r.get("client_id")) for r in outbound_rows if r.get("client_id")}
+    )
+    rows = merge_live_calls(view_rows, outbound_rows, client_names)
     st.metric(t("live_calls_total"), len(rows))
     if not rows:
         st.info(t("live_calls_none"))
@@ -72,15 +127,21 @@ def _render_live_calls(ctx: AppContext) -> None:
 
     now = datetime.now(timezone.utc)
     frame = pd.DataFrame(rows)
-    started = pd.to_datetime(frame["started_at"], utc=True)
+    started = pd.to_datetime(frame["started_at"], utc=True, errors="coerce")
     labels = [
-        live_duration(value.to_pydatetime(), now) for value in started
+        ("short", False) if pd.isna(value) else live_duration(value.to_pydatetime(), now)
+        for value in started
     ]
     frame[t("col_duration")] = [
         t("less_than_minute") if kind == "short" else t("duration_live", duration=kind)
         for kind, _long in labels
     ]
     frame["_long"] = [is_long for _kind, is_long in labels]
+    if "direction" not in frame.columns:
+        frame["direction"] = "inbound"
+    frame[t("col_direction")] = [
+        direction_label(value, t) for value in frame["direction"].fillna("inbound")
+    ]
     display = frame.rename(
         columns={
             "company_name": t("col_client"),
@@ -91,6 +152,7 @@ def _render_live_calls(ctx: AppContext) -> None:
     )[
         [
             t("col_client"),
+            t("col_direction"),
             t("col_date"),
             t("col_time"),
             t("col_caller"),
