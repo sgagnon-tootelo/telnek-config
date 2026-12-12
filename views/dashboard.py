@@ -10,23 +10,30 @@ import streamlit as st
 from app_context import AppContext
 from call_metrics import aggregate_call_metrics
 from dashboard_data import (
+    DIRECTION_FILTERS,
     LIVE_OUTBOUND_STATUSES,
+    attach_company_names,
     direction_label,
+    direction_query_filter,
     format_call_moment,
+    last_call_heading_keys,
     live_duration,
     merge_live_calls,
     period_start,
+    status_label,
     summarize_calls,
 )
 from i18n import get_ui_lang
 from ui.metrics_display import render_client_stats_kpis
 
 _CALL_COLUMNS = (
-    "client_id, company_name, status, duration_seconds, "
+    "client_id, status, duration_seconds, "
     "appointment_booked, appointment_confirmed, appointment_cancelled, "
     "transfer_attempted, transfer_success, message_taken, "
-    "estimated_cost_usd, latency_metrics, started_at"
+    "estimated_cost_usd, latency_metrics, started_at, direction"
 )
+
+_LAST_CALL_COLUMNS = "id, client_id, started_at, caller_number, status, direction"
 
 
 def render_dashboard_page(ctx: AppContext) -> None:
@@ -48,11 +55,19 @@ def render_dashboard_page(ctx: AppContext) -> None:
         horizontal=True,
         key="global_period",
     )
+    direction = st.radio(
+        t("direction_filter"),
+        options=list(DIRECTION_FILTERS),
+        index=0,
+        format_func=lambda key: t(f"direction_filter_{key}"),
+        horizontal=True,
+        key="global_direction",
+    )
     start = period_start(period, datetime.now(timezone.utc))
-    _render_last_call(ctx, start)
+    _render_last_call(ctx, start, direction)
     st.divider()
     st.subheader(t("cumulative_stats"))
-    _render_period_stats(ctx, start)
+    _render_period_stats(ctx, start, direction)
 
 
 @st.fragment(run_every=timedelta(seconds=5))
@@ -174,55 +189,90 @@ def _render_live_calls(ctx: AppContext) -> None:
     )
 
 
-def _render_last_call(ctx: AppContext, start: datetime | None) -> None:
+def _apply_direction_filter(query, direction: str):
+    """Restrict a public.appels query to inbound (incl. legacy NULL) or outbound."""
+    spec = direction_query_filter(direction)
+    if spec is None:
+        return query
+    if spec[0] == "or_":
+        return query.or_(spec[1])
+    return query.eq("direction", spec[1])
+
+
+def _names_for_rows(ctx: AppContext, rows: list[dict]) -> dict[str, str]:
+    return _fetch_client_names(
+        ctx, {str(r.get("client_id")) for r in rows if r.get("client_id") is not None}
+    )
+
+
+def _render_last_call(
+    ctx: AppContext, start: datetime | None, direction: str = "all"
+) -> None:
     t = ctx.t_fn
-    st.subheader(t("last_call_global"))
+    heading_key, metric_key = last_call_heading_keys(direction)
+    st.subheader(t(heading_key))
+    # public.appels holds inbound AND outbound calls (vw_appels_clients is inbound only).
     query = (
-        ctx.supabase.table("vw_appels_clients")
-        .select("started_at, company_name, caller_number, status_label")
+        ctx.supabase.table("appels")
+        .select(_LAST_CALL_COLUMNS)
         .order("started_at", desc=True)
         .limit(1)
     )
+    query = _apply_direction_filter(query, direction)
     if start is not None:
         query = query.gte("started_at", start.isoformat())
     response = query.execute()
     if not response.data:
         st.info(t("no_calls_yet"))
         return
-    last = response.data[0]
+    last = attach_company_names(response.data[:1], _names_for_rows(ctx, response.data[:1]))[0]
     moment = pd.to_datetime(last["started_at"], utc=True).to_pydatetime()
     lang = get_ui_lang(st.session_state)
+    call_direction = direction_label(last.get("direction"), t)
     st.metric(
-        label=t("last_call_metric"),
+        label=t(metric_key),
         value=format_call_moment(moment, lang),
-        delta=f"{last.get('company_name') or '—'} • {last.get('caller_number') or '—'}",
+        delta=(
+            f"{last.get('company_name') or '—'} • "
+            f"{last.get('caller_number') or '—'} • {call_direction}"
+        ),
     )
-    st.caption(f"**{t('status')} :** {last.get('status_label') or '—'}")
+    st.caption(
+        f"**{t('col_direction')} :** {call_direction}  \n"
+        f"**{t('status')} :** {status_label(last.get('status'), t)}"
+    )
 
 
-def _fetch_period_calls(ctx: AppContext, start: datetime | None) -> list[dict]:
-    """Page through the view so totals are not cut at the API row limit."""
+def _fetch_period_calls(
+    ctx: AppContext, start: datetime | None, direction: str = "all"
+) -> list[dict]:
+    """Page through public.appels (inbound + outbound) so totals are not cut
+    at the API row limit, then attach company_name from public.clients."""
     page_size = 1000
     offset = 0
     rows: list[dict] = []
     while True:
         query = (
-            ctx.supabase.table("vw_appels_clients")
+            ctx.supabase.table("appels")
             .select(_CALL_COLUMNS)
             .order("started_at")
         )
+        query = _apply_direction_filter(query, direction)
         if start is not None:
             query = query.gte("started_at", start.isoformat())
         batch = query.range(offset, offset + page_size - 1).execute().data or []
         rows.extend(batch)
         if len(batch) < page_size:
-            return rows
+            break
         offset += page_size
+    return attach_company_names(rows, _names_for_rows(ctx, rows))
 
 
-def _render_period_stats(ctx: AppContext, start: datetime | None) -> None:
+def _render_period_stats(
+    ctx: AppContext, start: datetime | None, direction: str = "all"
+) -> None:
     t = ctx.t_fn
-    frame = pd.DataFrame(_fetch_period_calls(ctx, start))
+    frame = pd.DataFrame(_fetch_period_calls(ctx, start, direction))
     summary = summarize_calls(frame)
     if summary["total"] == 0:
         st.info(t("no_stats"))

@@ -296,3 +296,118 @@ def direction_label(direction, t_fn) -> str:
     """Localized Entrant/Sortant (Inbound/Outbound) label."""
     key = "direction_outbound" if direction == "outbound" else "direction_inbound"
     return t_fn(key)
+
+
+DIRECTION_FILTERS = ("all", "inbound", "outbound")
+
+_STATUS_LABEL_KEYS = {
+    "completed": "filter_status_completed",
+    "abandoned": "filter_status_abandoned",
+    "transferred": "filter_status_transferred",
+    "in_progress": "filter_status_in_progress",
+    "voicemail": "filter_status_voicemail",
+    "missed": "status_label_missed",
+}
+
+
+def normalize_direction(value) -> str:
+    """inbound / outbound; legacy NULL, empty or unknown values count as inbound."""
+    if value is None:
+        return "inbound"
+    try:
+        if pd.isna(value):
+            return "inbound"
+    except (TypeError, ValueError):
+        pass
+    text = str(value).strip().lower()
+    return "outbound" if text == "outbound" else "inbound"
+
+
+def normalize_direction_filter(direction) -> str:
+    """Filter value: all | inbound | outbound (anything else -> all)."""
+    text = str(direction or "all").strip().lower()
+    return text if text in DIRECTION_FILTERS else "all"
+
+
+def matches_direction(value, direction) -> bool:
+    """True when a call with direction `value` belongs to the filter."""
+    wanted = normalize_direction_filter(direction)
+    return wanted == "all" or normalize_direction(value) == wanted
+
+
+def filter_calls_by_direction(rows: list[dict] | None, direction) -> list[dict]:
+    """Keep rows matching all / inbound / outbound (NULL direction = inbound)."""
+    return [row for row in rows or [] if matches_direction(row.get("direction"), direction)]
+
+
+def direction_query_filter(direction) -> tuple[str, str] | None:
+    """Server-side filter for public.appels: (method, expression) or None for all.
+
+    inbound -> or_("direction.eq.inbound,direction.is.null")  (legacy NULL = inbound)
+    outbound -> eq_("direction", "outbound")
+    """
+    wanted = normalize_direction_filter(direction)
+    if wanted == "inbound":
+        return ("or_", "direction.eq.inbound,direction.is.null")
+    if wanted == "outbound":
+        return ("eq", "outbound")
+    return None
+
+
+def attach_company_names(rows: list[dict] | None, client_names: dict | None) -> list[dict]:
+    """Copy rows from public.appels with company_name from public.clients.
+
+    Falls back to client_id (as text) when the client has no known name.
+    """
+    names = {str(k): v for k, v in (client_names or {}).items() if v}
+    out: list[dict] = []
+    for row in rows or []:
+        item = dict(row)
+        client_id = item.get("client_id")
+        key = str(client_id) if client_id is not None else ""
+        item["company_name"] = names.get(key) or item.get("company_name") or (key or None)
+        item["direction"] = normalize_direction(item.get("direction"))
+        out.append(item)
+    return out
+
+
+def status_label(status, t_fn) -> str:
+    """Localized status label, same mapping as vw_appels_clients.status_label.
+
+    completed/abandoned/transferred/voicemail/in_progress reuse the history
+    filter labels; outbound calls that were not answered are 'missed'.
+    Unknown statuses are shown as-is (like the view), missing status -> em dash.
+    """
+    if status is None:
+        return "\u2014"
+    try:
+        if pd.isna(status):
+            return "\u2014"
+    except (TypeError, ValueError):
+        pass
+    text = str(status).strip()
+    if not text:
+        return "\u2014"
+    key = _STATUS_LABEL_KEYS.get(text.lower())
+    return t_fn(key) if key else text
+
+
+def select_last_call(rows: list[dict] | None, direction="all") -> dict | None:
+    """Most recent call (by started_at) matching the direction filter."""
+    candidates = [
+        row
+        for row in filter_calls_by_direction(rows, direction)
+        if parse_timestamp(row.get("started_at")) is not None
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda row: parse_timestamp(row.get("started_at")))
+
+
+def last_call_heading_keys(direction) -> tuple[str, str]:
+    """(subheader key, metric label key) for the last-call block.
+
+    'all' says 'Dernier appel' (not 'reçu'), since it may be an outbound call.
+    """
+    wanted = normalize_direction_filter(direction)
+    return (f"last_call_global_{wanted}", f"last_call_metric_{wanted}")
