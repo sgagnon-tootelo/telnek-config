@@ -28,6 +28,7 @@ from ui.nav import (
     NAV_PAGE_CONFIG,
     NAV_PAGE_GLOBAL,
     NAV_PAGE_STATS,
+    NAV_PAGE_TESTS,
     default_nav_page,
     ensure_nav_page,
     nav_page_label,
@@ -397,5 +398,9 @@ if selected_client_id:
         from views.users import render_users_page
 
         render_users_page(ctx)
+    elif nav_page == NAV_PAGE_TESTS:
+        from views.test_calls import render_test_calls_page
+
+        render_test_calls_page(ctx)
 
 render_app_footer()
