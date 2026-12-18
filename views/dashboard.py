@@ -64,7 +64,10 @@ def render_dashboard_page(ctx: AppContext) -> None:
         key="global_direction",
     )
     start = period_start(period, datetime.now(timezone.utc))
-    _render_last_call(ctx, start, direction)
+    if auto_refresh:
+        _render_last_call_auto(ctx, period, direction)
+    else:
+        _render_last_call(ctx, start, direction)
     st.divider()
     st.subheader(t("cumulative_stats"))
     _render_period_stats(ctx, start, direction)
@@ -73,6 +76,23 @@ def render_dashboard_page(ctx: AppContext) -> None:
 @st.fragment(run_every=timedelta(seconds=5))
 def _render_live_calls_auto(ctx: AppContext) -> None:
     _render_live_calls(ctx)
+
+
+_LAST_CALL_REFRESH_SECONDS = 20
+
+
+@st.fragment(run_every=timedelta(seconds=_LAST_CALL_REFRESH_SECONDS))
+def _render_last_call_auto(
+    ctx: AppContext, period: str, direction: str = "all"
+) -> None:
+    """Refresh 'Dernier appel' every 20 s while auto-refresh is on.
+
+    The period and direction are passed from the page: changing a filter
+    reruns the whole script, so the section updates immediately. On timer
+    reruns the period start is recomputed, so 'today' stays correct.
+    """
+    start = period_start(period, datetime.now(timezone.utc))
+    _render_last_call(ctx, start, direction)
 
 
 def _fetch_live_outbound_calls(ctx: AppContext, since: datetime) -> list[dict]:

@@ -481,3 +481,36 @@ def test_translations_have_new_keys_in_both_languages():
         "status_label_missed",
     ):
         assert key in TRANSLATIONS["fr"] and key in TRANSLATIONS["en"]
+
+
+# --- auto-refresh of 'Dernier appel' (AME-31) --------------------------------
+
+def test_last_call_auto_refresh_interval_is_20_seconds():
+    assert dashboard._LAST_CALL_REFRESH_SECONDS == 20
+
+
+def test_last_call_auto_wrapper_recomputes_period_start():
+    import inspect
+
+    # The fragment reruns on its own timer, so it must derive the period
+    # start itself instead of reusing a value captured by the page.
+    source = inspect.getsource(dashboard._render_last_call_auto)
+    assert "start = period_start(period, datetime.now(timezone.utc))" in source
+    assert "_render_last_call(ctx, start, direction)" in source
+
+
+def test_dashboard_page_links_last_call_refresh_to_toggle():
+    import inspect
+
+    source = inspect.getsource(dashboard.render_dashboard_page)
+    assert "if auto_refresh:" in source
+    assert "_render_last_call_auto(ctx, period, direction)" in source
+    assert "_render_last_call(ctx, start, direction)" in source
+    fragment_source = inspect.getsource(dashboard)
+    assert "@st.fragment(run_every=timedelta(seconds=_LAST_CALL_REFRESH_SECONDS))" in fragment_source
+
+
+def test_auto_refresh_label_mentions_last_call():
+    assert "dernier appel (20 s)" in TRANSLATIONS["fr"]["auto_refresh"]
+    assert "last call (20 s)" in TRANSLATIONS["en"]["auto_refresh"]
+    assert "seulement" not in TRANSLATIONS["fr"]["auto_refresh"]

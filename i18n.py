@@ -100,7 +100,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "La suppression d'un profil ici ne supprime pas le compte Auth — seulement la liaison rôle/client."
         ),
         "global_dashboard": "🌍 Dashboard Global – Tous les clients",
-        "auto_refresh": "Rafraîchir seulement les appels en cours, toutes les 5 secondes",
+        "auto_refresh": "Rafraîchissement automatique : appels en cours (5 s) et dernier appel (20 s)",
         "live_calls_none": "Aucun appel en cours.",
         "live_calls_total": "Appels en cours",
         "period_label": "Période",
@@ -668,7 +668,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
             "Deleting a profile here does not delete the Auth account — only the role/client link."
         ),
         "global_dashboard": "🌍 Global dashboard – All clients",
-        "auto_refresh": "Refresh only live calls, every 5 seconds",
+        "auto_refresh": "Auto-refresh: live calls (5 s) and last call (20 s)",
         "live_calls_none": "No calls in progress.",
         "live_calls_total": "Live calls",
         "period_label": "Period",
